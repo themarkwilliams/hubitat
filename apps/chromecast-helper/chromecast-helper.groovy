@@ -38,6 +38,10 @@
  *
  *  Changes:
  *
+ *  2.0.3b - 12/13/26 - Local change (themarkwilliams, hubitat#25): each speaker is initialized in its own job, so one
+ *                      speaker whose initialize() never returns (a wedged Cast port) holds only its own thread; a speaker
+ *                      whose last call hasn't returned isn't called again until retryHours, so hung calls can't pile up
+ *                      and stop the hub's scheduler; optional notification when a speaker gets stuck and when it recovers.
  *  2.0.3a - 11/20/26 - Local change (themarkwilliams): re-initialize on a fixed cron schedule instead of
  *                      a runIn chain, which stopped for good the first time speaker.initialize() threw; one speaker
  *                      failing no longer stops the others; re-initialize 60 s after every hub start.
@@ -54,7 +58,7 @@ import java.text.SimpleDateFormat
 
 def setVersion(){
     state.name = "Chromecast Helper"
-	state.version = "2.0.3a"
+	state.version = "2.0.3b"
 }
 
 definition(
@@ -85,6 +89,10 @@ def pageConfig() {
 			paragraph "This will send an 'initialize' every X minutes to help keep your Google/Nest speakers alive."
 			input "speaker", "capability.speechSynthesis", title: "Choose your Google/Nest speaker(s)", required: true, multiple: true
             input "gInitRepeat", "number", title: "Initialize Google/Nest devices every X minutes? (recommended: 4)", required: true
+            input "stuckMins", "number", title: "Call a speaker stuck when its initialize hasn't returned after X minutes (default 30)", required: false
+            input "retryHours", "number", title: "Try a stuck speaker again every X hours (each try can leave one more hub thread waiting; default 3)", required: false
+            input "notifyDevice", "capability.notification", title: "Notify when a speaker gets stuck or answers again (optional)", required: false, multiple: true
+            paragraph "Pressing Done forgets which speakers are stuck, so they're tried again at once (do this after unplugging one)."
 		}
         
         section(getFormat("header-green", "${getImage("Blank")}"+" App Control")) {
@@ -130,6 +138,7 @@ def initialize() {
     unschedule("initializeSpeaker")
     unsubscribe()
     subscribe(location, "systemStart", "hubStartHandler")
+    clearBusy()
     checkEnableHandler()
     if(pauseApp || state.eSwitch) {
         log.info "${app.label} is Paused or Disabled"
@@ -143,7 +152,20 @@ def initialize() {
 
 def hubStartHandler(evt) {
     log.info "${app.label}: hub started, re-initializing speakers in 60 seconds"
+    clearBusy()   // a reboot ends any hung calls
     runIn(60, "initializeSpeaker")
+}
+
+// 2.0.3b: atomicState keys per speaker: busy<id> = when its running initialize started (0 = none running),
+// warned<id> = a "stuck" notification was sent. atomicState, not state: the per-speaker jobs run at the same time.
+private String busyKey(id) { return "busy${id}".toString() }
+private String warnKey(id) { return "warned${id}".toString() }
+
+def clearBusy() {
+    speaker?.each { s ->
+        atomicState[busyKey(s.id)] = 0L
+        atomicState[warnKey(s.id)] = false
+    }
 }
 
 def initializeSpeaker() {
@@ -152,14 +174,52 @@ def initializeSpeaker() {
         log.info "${app.label} is Paused or Disabled"
     } else {
         if(logEnable) log.debug "In initializeSpeaker - Initializing ${speaker}"
-        // 2.0.3a: one speaker failing must not stop the others (or the schedule)
+        // 2.0.3b: each speaker in its own job, so a call that never returns holds only that job's thread,
+        // and a speaker whose last call is still running isn't called again (until retryHours).
+        Long stuckMs = ((stuckMins ?: 30) as Long) * 60000L
+        Long retryMs = ((retryHours ?: 3) as Long) * 3600000L
+        Long t = now()
+        Integer n = 0
         speaker?.each { s ->
-            try {
-                s.initialize()
-            } catch (e) {
-                log.warn "${app.label}: initialize failed on ${s.displayName}: ${e.message}"
+            String id = s.id as String
+            Long started = (atomicState[busyKey(id)] ?: 0L) as Long
+            if(started) {
+                Long age = t - started
+                if(age < stuckMs) {
+                    if(logEnable) log.debug "${s.displayName}: last initialize still running (${(age / 1000) as Long} s), skipping"
+                    return
+                }
+                if(!atomicState[warnKey(id)]) {
+                    atomicState[warnKey(id)] = true
+                    String msg = "${s.displayName} hasn't answered the hub for ${(age / 60000) as Long} min (its Cast service is probably stuck). Unplug it for 10 s; announcements that include it hang until then."
+                    log.warn "${app.label}: ${msg}"
+                    notifyDevice?.each { it.deviceNotification(msg) }
+                }
+                if(age < retryMs) return
+                log.warn "${app.label}: trying ${s.displayName} again"
             }
+            runInMillis(500L * n, "initOne", [data: [id: id], overwrite: false])
+            n++
         }
+    }
+}
+
+def initOne(data) {
+    String id = data?.id as String
+    def s = speaker?.find { (it.id as String) == id }
+    if(!s) return
+    atomicState[busyKey(id)] = now()
+    try {
+        s.initialize()
+    } catch (e) {
+        log.warn "${app.label}: initialize failed on ${s.displayName}: ${e.message}"
+    }
+    atomicState[busyKey(id)] = 0L
+    if(atomicState[warnKey(id)]) {
+        atomicState[warnKey(id)] = false
+        String msg = "${s.displayName} answers the hub again."
+        log.info "${app.label}: ${msg}"
+        notifyDevice?.each { it.deviceNotification(msg) }
     }
 }
     
