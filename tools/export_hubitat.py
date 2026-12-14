@@ -35,7 +35,11 @@ sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", line_bufferin
 
 from playwright.async_api import async_playwright, Page
 
-HUB = "http://YOUR_HUB_IP"
+import os
+from dotenv import load_dotenv
+load_dotenv()
+
+HUB = os.environ.get("HUBITAT_IP", "http://YOUR_HUB_IP")  # set it in .env (see .env.example)
 RULE_MACHINE_ID = 95  # Rule Machine parent app
 
 BACKUP_DIR = Path("backup")
