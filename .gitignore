@@ -5,3 +5,9 @@ backup/
 
 # Notes for Claude: local only (public repo)
 /CLAUDE.md
+# Local working files: hub dumps and backups, rule exports, tool settings
+.archive/
+.hubitat/
+rules/
+.claude/
+*.stackdump
