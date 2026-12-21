@@ -25,12 +25,13 @@
  * ver. 1.1.1  2024-04-05 kkossev  - (dev.branch) added TS0503B _TZ3000_i8l0nqdu ;
  * ver. 1.2.0  2026-07-26 mwilliams - added optional FIXED startup color temperature & level
  * ver. 1.3.0  2026-07-26 mwilliams - added automatic re-apply of the startup color/level on power restore: on Zigbee device announce (bulb rejoin) the driver actively re-sends setColorTemperature + setLevel after a short delay. Works even when the bulb firmware ignores the startup color attribute. New preferences: reapplyOnRestore / restoreDelay. New command: applyStartupColor (manual test). (preferences: startupColorEnable / startupCT / startupLevel). When enabled, configure() writes a fixed value to the bulb's Startup Color Temperature (0x4010) and Startup Current Level (0x4000) attributes instead of 0xFFFF ("restore previous"). Requires bulb firmware support for these attributes.
+ * ver. 1.3.1  2026-12-21 mwilliams - also treat an unsolicited On/Off "on" attribute report as a power restore: after a short power cut some bulbs send no device announce, but they do report on/off when they boot. Ignored for 10 s after the hub sends an on/off/level command, so it only fires when the bulb turned itself on.
  *
  *                                   TODO: ping() rtt measurements
  */
 
-static String version()   { '1.3.0' }
-static String timeStamp() { '2026/07/26 12:00 PM' }
+static String version()   { '1.3.1' }
+static String timeStamp() { '2026/12/21 2:00 PM' }
 
 @Field static final boolean _DEBUG = false
 
@@ -169,7 +170,7 @@ metadata {
 
 // https://github.com/Koenkk/zigbee-herdsman/blob/0408bcc7196a520f6314c9bb5e18e377d54a8667/src/zcl/definition/cluster.ts#L2198-L2458 
 
-@Field static final String VERSION = '1.3.0 (mwilliams 2026-07-26)'
+@Field static final String VERSION = '1.3.1 (mwilliams 2026-12-21)'
 
 /**
  * Send configuration parameters to the bulb
@@ -348,6 +349,7 @@ List<String> off() {
     if (settings.txtEnable) {
         log.info 'turn off'
     }
+    markHubSwitchCommand()
     scheduleCommandTimeoutCheck()
     final String variant = DataType.pack(mode, DataType.UINT8)
     return zigbee.command(zigbee.ON_OFF_CLUSTER, 0x40, [destEndpoint:safeToInt(getDestinationEP())], 0, "00 ${variant}") +
@@ -369,6 +371,7 @@ List<String> on() {
     if (settings.txtEnable) {
         log.info 'turn on'
     }
+    markHubSwitchCommand()
     scheduleCommandTimeoutCheck()
     return zigbee.command(zigbee.ON_OFF_CLUSTER, 0x01, [destEndpoint:safeToInt(getDestinationEP())], 0) +
         ifPolling { zigbee.onOffRefresh(0) }
@@ -774,6 +777,7 @@ List<String> toggle() {
     if (settings.txtEnable) {
         log.info 'toggle'
     }
+    markHubSwitchCommand()
     scheduleCommandTimeoutCheck()
     return zigbee.command(zigbee.ON_OFF_CLUSTER, 0x02, [destEndpoint:safeToInt(getDestinationEP())], 0) +
         ifPolling { zigbee.onOffRefresh(0) }
@@ -812,6 +816,7 @@ void applyStartupColor() {
     final Integer k = constrain((settings.startupCT != null ? settings.startupCT : 2700) as Integer, (state.ct?.low ?: 2000) as Integer, (state.ct?.high ?: 6536) as Integer)
     final Integer lvl = constrain((settings.startupLevel != null ? settings.startupLevel : 100) as Integer, 1, 100)
     log.info "applyStartupColor: setting ${k}K at ${lvl}% (power-restore re-apply)"
+    markHubSwitchCommand()
     List<String> cmds = []
     final String miredHex = DataType.pack(ctToMired(k), DataType.UINT16, true)
     final String levelHex = DataType.pack(Math.round(lvl * 2.54).intValue(), DataType.UINT8)
@@ -1207,6 +1212,17 @@ void parseOnOffCluster(final Map descMap) {
     switch (descMap.attrInt as Integer) {
         case 0x00:
             sendSwitchEvent(descMap.value == '01')
+            // (local mod) An unsolicited "on" report (Report Attributes, 0x0A) that no hub command caused means the bulb
+            // turned itself on, i.e. power came back. Short power cuts often bring no device announce, so this is the
+            // signal that catches them.
+            if (descMap.value == '01' && descMap.command == '0A' && settings.reapplyOnRestore == true) {
+                final Long last = state.lastHubSwitchCmd as Long
+                if (last == null || now() - last > HUB_CMD_WINDOW_MS) {
+                    final Integer delay = constrain((settings.restoreDelay != null ? settings.restoreDelay : 3) as Integer, 1, 30)
+                    log.info "unsolicited on report (power likely restored) - scheduling startup-color re-apply in ${delay}s"
+                    runIn(delay, 'applyStartupColor', [overwrite: true])
+                }
+            }
             break
         case POWER_RESTORE_ID:
             final Integer value = hexStrToUnsignedInt(descMap.value)
@@ -1597,6 +1613,7 @@ private List<String> setLevelPrivate(final Object value, final Integer rate = 0,
     final String hexLevel = DataType.pack(Math.round(level * 2.54).intValue(), DataType.UINT8)
     final String hexRate = DataType.pack(rate, DataType.UINT16, true)
     final int levelCommand = levelPreset ? 0x00 : 0x04
+    if (!levelPreset) { markHubSwitchCommand() }
     if (device.currentValue('switch') == 'off' && level > 0 && levelPreset == false) {
         // If light is off, first go to level 0 then to desired level
         cmds += zigbee.command(zigbee.LEVEL_CONTROL_CLUSTER, 0x00, [destEndpoint:safeToInt(getDestinationEP())], delay, "00 0000 ${PRE_STAGING_OPTION}")
@@ -1607,6 +1624,15 @@ private List<String> setLevelPrivate(final Object value, final Integer rate = 0,
         ifPolling(DELAY_MS + (rate * 100)) { zigbee.levelRefresh(0) }
     return cmds
 }
+
+// (local mod) Remember when the hub last sent something that can switch the bulb on or off, so an "on" report it
+// caused isn't mistaken for a power restore.
+private void markHubSwitchCommand() {
+    state.lastHubSwitchCmd = now()
+}
+
+// (local mod) How long after a hub on/off/level command an "on" report is treated as caused by that command
+@Field static final long HUB_CMD_WINDOW_MS = 10000
 
 // Command timeout before setting healthState to offline
 @Field static final int COMMAND_TIMEOUT = 10
