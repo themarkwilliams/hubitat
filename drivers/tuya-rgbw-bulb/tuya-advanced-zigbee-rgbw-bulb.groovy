@@ -26,11 +26,12 @@
  * ver. 1.2.0  2026-07-26 mwilliams - added optional FIXED startup color temperature & level
  * ver. 1.3.0  2026-07-26 mwilliams - added automatic re-apply of the startup color/level on power restore: on Zigbee device announce (bulb rejoin) the driver actively re-sends setColorTemperature + setLevel after a short delay. Works even when the bulb firmware ignores the startup color attribute. New preferences: reapplyOnRestore / restoreDelay. New command: applyStartupColor (manual test). (preferences: startupColorEnable / startupCT / startupLevel). When enabled, configure() writes a fixed value to the bulb's Startup Color Temperature (0x4010) and Startup Current Level (0x4000) attributes instead of 0xFFFF ("restore previous"). Requires bulb firmware support for these attributes.
  * ver. 1.3.1  2026-12-21 mwilliams - also treat an unsolicited On/Off "on" attribute report as a power restore: after a short power cut some bulbs send no device announce, but they do report on/off when they boot. Ignored for 10 s after the hub sends an on/off/level command, so it only fires when the bulb turned itself on.
+ * ver. 1.3.2  2026-12-21 mwilliams - on a power restore, also send the startup color/level to the Zigbee group in "Group Bind # 1" (if set), so the first bulb on a switched circuit to report fixes all the bulbs in that group at once instead of each waiting for its own report.
  *
  *                                   TODO: ping() rtt measurements
  */
 
-static String version()   { '1.3.1' }
+static String version()   { '1.3.2' }
 static String timeStamp() { '2026/12/21 2:00 PM' }
 
 @Field static final boolean _DEBUG = false
@@ -170,7 +171,7 @@ metadata {
 
 // https://github.com/Koenkk/zigbee-herdsman/blob/0408bcc7196a520f6314c9bb5e18e377d54a8667/src/zcl/definition/cluster.ts#L2198-L2458 
 
-@Field static final String VERSION = '1.3.1 (mwilliams 2026-12-21)'
+@Field static final String VERSION = '1.3.2 (mwilliams 2026-12-21)'
 
 /**
  * Send configuration parameters to the bulb
@@ -827,6 +828,28 @@ void applyStartupColor() {
 }
 
 /**
+ * (local mod) Power-restore re-apply: this bulb directly, plus the Zigbee group in Group Bind # 1 when set. Bulbs on one
+ * switched circuit share that group, so the first one to report after power returns brings them all to the startup
+ * color/level. Re-sending the same values is harmless, so every bulb's own report can do this again.
+ */
+void applyStartupColorRestore() {
+    applyStartupColor()
+    final Integer group = settings.groupbinding1 as Integer
+    if (group == null || group < 1 || group > 0xFFF7) { return }
+    final Integer k = constrain((settings.startupCT != null ? settings.startupCT : 2700) as Integer, (state.ct?.low ?: 2000) as Integer, (state.ct?.high ?: 6536) as Integer)
+    final Integer lvl = constrain((settings.startupLevel != null ? settings.startupLevel : 100) as Integer, 1, 100)
+    final String miredHex = DataType.pack(ctToMired(k), DataType.UINT16, true)
+    final String levelHex = DataType.pack(Math.round(lvl * 2.54).intValue(), DataType.UINT8)
+    final String groupHex = zigbee.convertToHexString(group, 4)
+    log.info "applyStartupColorRestore: also sending ${k}K at ${lvl}% to Zigbee group ${group}"
+    sendZigbeeCommands([
+        "he grp cmd 0x${groupHex} 0x01 0x0300 0x0A {${miredHex} 0000 ${PRE_STAGING_OPTION}}".toString(),
+        "delay ${DELAY_MS}".toString(),
+        "he grp cmd 0x${groupHex} 0x01 0x0008 0x04 {${levelHex} 0000 ${PRE_STAGING_OPTION}}".toString()
+    ] as ArrayList<String>)
+}
+
+/**
  * Parse Zigbee message
  * @param description Zigbee message in hex format
  */
@@ -1220,7 +1243,7 @@ void parseOnOffCluster(final Map descMap) {
                 if (last == null || now() - last > HUB_CMD_WINDOW_MS) {
                     final Integer delay = constrain((settings.restoreDelay != null ? settings.restoreDelay : 3) as Integer, 1, 30)
                     log.info "unsolicited on report (power likely restored) - scheduling startup-color re-apply in ${delay}s"
-                    runIn(delay, 'applyStartupColor', [overwrite: true])
+                    runIn(delay, 'applyStartupColorRestore', [overwrite: true])
                 }
             }
             break
@@ -1249,7 +1272,7 @@ void parseZdoClusters(final Map descMap) {
         if (settings.reapplyOnRestore == true) {
             final Integer delay = constrain((settings.restoreDelay != null ? settings.restoreDelay : 3) as Integer, 1, 30)
             log.info "scheduling startup-color re-apply in ${delay}s"
-            runIn(delay, 'applyStartupColor', [overwrite: true])
+            runIn(delay, 'applyStartupColorRestore', [overwrite: true])
         }
         return
     }
@@ -1570,7 +1593,7 @@ private void sendHealthStatusEvent(final String status) {
         if (status == 'online' && previous == 'offline' && settings.reapplyOnRestore == true) {
             final Integer delay = constrain((settings.restoreDelay != null ? settings.restoreDelay : 3) as Integer, 1, 30)
             log.info "healthStatus back online after offline - scheduling startup-color re-apply in ${delay}s"
-            runIn(delay, 'applyStartupColor', [overwrite: true])
+            runIn(delay, 'applyStartupColorRestore', [overwrite: true])
         }
     }
 }
