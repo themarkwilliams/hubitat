@@ -30,8 +30,23 @@ import sys
 from urllib.request import urlopen, Request
 from urllib.error import URLError
 
+def _vault(obj):
+    """Fill `vault:NAME` values from Vaultwarden Machine Secrets (homelab#157, through mark-modules' mark_secrets:
+    standard library only, found next to this repo). obj comes back unchanged when it holds none (copies on htp/svr)."""
+    vals = obj.values() if isinstance(obj, dict) else [obj]
+    if not any(isinstance(v, str) and v.startswith('vault:') for v in vals):
+        return obj
+    from pathlib import Path
+    mm = next(p / 'mark-modules' for p in Path(__file__).resolve().parents if (p / 'mark-modules').is_dir())
+    if str(mm) not in sys.path:
+        sys.path.insert(0, str(mm))
+    from mark_modules.mark_secrets import resolve
+    return resolve(obj)
+
+
 from dotenv import load_dotenv
 load_dotenv()
+os.environ.update(_vault({k: v for k, v in os.environ.items() if v.startswith('vault:')}))  # vault:NAME values (homelab#157)
 
 # -- configuration --------------------------------------------------------------
 HUB        = os.environ.get("HUBITAT_IP",    "http://YOUR_HUB_IP")

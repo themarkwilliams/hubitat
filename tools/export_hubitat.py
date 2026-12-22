@@ -35,9 +35,25 @@ sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", line_bufferin
 
 from playwright.async_api import async_playwright, Page
 
+def _vault(obj):
+    """Fill `vault:NAME` values from Vaultwarden Machine Secrets (homelab#157, through mark-modules' mark_secrets:
+    standard library only, found next to this repo). obj comes back unchanged when it holds none (copies on htp/svr)."""
+    vals = obj.values() if isinstance(obj, dict) else [obj]
+    if not any(isinstance(v, str) and v.startswith('vault:') for v in vals):
+        return obj
+    import sys
+    from pathlib import Path
+    mm = next(p / 'mark-modules' for p in Path(__file__).resolve().parents if (p / 'mark-modules').is_dir())
+    if str(mm) not in sys.path:
+        sys.path.insert(0, str(mm))
+    from mark_modules.mark_secrets import resolve
+    return resolve(obj)
+
+
 import os
 from dotenv import load_dotenv
 load_dotenv()
+os.environ.update(_vault({k: v for k, v in os.environ.items() if v.startswith('vault:')}))  # vault:NAME values (homelab#157)
 
 HUB = os.environ.get("HUBITAT_IP", "http://YOUR_HUB_IP")  # set it in .env (see .env.example)
 RULE_MACHINE_ID = 95  # Rule Machine parent app
