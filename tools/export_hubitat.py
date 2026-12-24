@@ -36,8 +36,8 @@ sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", line_bufferin
 from playwright.async_api import async_playwright, Page
 
 def _vault(obj):
-    """Fill `vault:NAME` values from Vaultwarden Machine Secrets (homelab#157, through mark-modules' mark_secrets:
-    standard library only, found next to this repo). obj comes back unchanged when it holds none (copies on htp/svr)."""
+    """Fill `vault:NAME` values from a Vaultwarden secrets store (through mark-modules' mark_secrets, standard
+    library only, found next to this repo). obj comes back unchanged when it holds none."""
     vals = obj.values() if isinstance(obj, dict) else [obj]
     if not any(isinstance(v, str) and v.startswith('vault:') for v in vals):
         return obj
@@ -53,7 +53,7 @@ def _vault(obj):
 import os
 from dotenv import load_dotenv
 load_dotenv()
-os.environ.update(_vault({k: v for k, v in os.environ.items() if v.startswith('vault:')}))  # vault:NAME values (homelab#157)
+os.environ.update(_vault({k: v for k, v in os.environ.items() if v.startswith('vault:')}))  # vault:NAME values
 
 HUB = os.environ.get("HUBITAT_IP", "http://YOUR_HUB_IP")  # set it in .env (see .env.example)
 RULE_MACHINE_ID = 95  # Rule Machine parent app
@@ -243,7 +243,7 @@ async def export_children(page: Page, cloner_url: str, parent_name: str, categor
     option_elements = await page.locator(f"{select_sel} option").all()
     options = [(await o.get_attribute("value"), (await o.text_content() or "").strip())
                for o in option_elements]
-    options = [(v, l) for v, l in options if v and l]
+    options = [(v, label) for v, label in options if v and label]
 
     if not options:
         print(f"    No child options found for {parent_name}")
@@ -371,12 +371,12 @@ async def export_all(page: Page) -> list[tuple[Path, str]]:
             children = await export_children(page, page.url, name, category)
             exported.extend(children)
             if not children:
-                print(f"    -> FAILED (no children exported)")
+                print("    -> FAILED (no children exported)")
         else:
-            print(f"    -> FAILED")
+            print("    -> FAILED")
 
     # ---- Rule Machine child rules ----
-    print(f"\nFetching Rule Machine child rules...")
+    print("\nFetching Rule Machine child rules...")
     rules = await get_rule_machine_rules(page)
     total_rules = len(rules)
     print(f"Found {total_rules} rules")
@@ -399,7 +399,7 @@ async def export_all(page: Page) -> list[tuple[Path, str]]:
             print(f"    -> {out}")
             exported.append((out, rname))
         else:
-            print(f"    -> FAILED")
+            print("    -> FAILED")
 
     return exported
 

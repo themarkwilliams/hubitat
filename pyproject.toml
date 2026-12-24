@@ -1,8 +1,16 @@
 [project]
 name = "hubitat-browser"
 version = "0.1.0"
+description = "Tools to browse and export a Hubitat hub's apps, devices and rules"
 requires-python = ">=3.13"
 dependencies = [
     "playwright>=1.59.0",
     "python-dotenv>=1.0.0",
 ]
+
+[tool.ruff]
+line-length = 120
+
+[tool.ruff.lint.per-file-ignores]
+# imports after the stdout wrapper and load_dotenv(), on purpose; urlopen only ever gets the hub URL from .env
+"tools/*.py" = ["E402", "S310"]

@@ -27,12 +27,12 @@ What is NOT accessible via any API (as of firmware 2.5.x):
 import json
 import os
 import sys
-from urllib.request import urlopen, Request
+from urllib.request import urlopen
 from urllib.error import URLError
 
 def _vault(obj):
-    """Fill `vault:NAME` values from Vaultwarden Machine Secrets (homelab#157, through mark-modules' mark_secrets:
-    standard library only, found next to this repo). obj comes back unchanged when it holds none (copies on htp/svr)."""
+    """Fill `vault:NAME` values from a Vaultwarden secrets store (through mark-modules' mark_secrets, standard
+    library only, found next to this repo). obj comes back unchanged when it holds none."""
     vals = obj.values() if isinstance(obj, dict) else [obj]
     if not any(isinstance(v, str) and v.startswith('vault:') for v in vals):
         return obj
@@ -46,7 +46,7 @@ def _vault(obj):
 
 from dotenv import load_dotenv
 load_dotenv()
-os.environ.update(_vault({k: v for k, v in os.environ.items() if v.startswith('vault:')}))  # vault:NAME values (homelab#157)
+os.environ.update(_vault({k: v for k, v in os.environ.items() if v.startswith('vault:')}))  # vault:NAME values
 
 # -- configuration --------------------------------------------------------------
 HUB        = os.environ.get("HUBITAT_IP",    "http://YOUR_HUB_IP")
@@ -285,7 +285,6 @@ def main():
             if not arg:
                 print("Usage: raw /some/path")
                 continue
-            use_token = "?" not in arg  # let user add ?access_token= manually if needed
             pp(fetch(arg))
 
         elif cmd == "export":
